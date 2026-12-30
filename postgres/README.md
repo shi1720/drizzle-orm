@@ -181,6 +181,19 @@ a bundler that drops unused modules keeps it, and loading one entry changes noth
 `/core` has no transport at all; pass `config.transport` or `config.socket`. `/node` exports
 `nodeTransport`, `/cf` `cfTransport` and `/deno` `denoTransport`.
 
+## Restarting change data capture after an interrupted backfill
+
+When using `replicate()` from `@drizzle-team/postgres/cdc` with a named slot, PostgreSQL can keep the slot after a stop,
+timeout, or failed initial backfill. On restart, a healthy slot resumes streaming and skips `backfill`. The slot itself
+cannot tell you whether your application finished loading its snapshot.
+
+If your consumer needs a complete baseline, persist a completion marker together with the snapshot data. On restart,
+check that marker in `onResume`. If the marker is missing, return `'recreate'` to get a fresh snapshot and rebuild the
+baseline, replacing any partial snapshot data. A custom `retryDelayMs` must return a delay to allow the recreation.
+
+Recreating the slot drops its old stream position. Use this recovery path when the consumer can rebuild from a snapshot.
+A consumer that needs every intermediate event should stop and recover its checkpoint before resuming.
+
 ## PGlite
 
 `@drizzle-team/postgres/pglite` runs the driver against an in-process [PGlite](https://pglite.dev), with no

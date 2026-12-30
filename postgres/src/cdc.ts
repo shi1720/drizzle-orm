@@ -28,6 +28,8 @@ export interface ReplicateOptions {
 	 *    {@link UnsupportedServerVersionError}); malformed names throw {@link InvalidSlotName}
 	 *    synchronously, and a later absence raises {@link SlotInvalidatedError} instead of
 	 *    recreating it. Retains WAL so a disconnected consumer resumes where it left off.
+	 *    A healthy slot does not indicate whether the consumer finished its initial backfill.
+	 *    See {@link ReplicateOptions.onResume} for restarting after an interrupted backfill.
 	 *  - `{ temporary: true, prefix }`: same as `'temporary'`, but the slot is named
 	 *    `<prefix>_<8 hex>` instead of `postgres_cdc_<8 hex>`, so the row in `pg_replication_slots`
 	 *    identifies the process that owns it. Validated like a durable name, with room held back
@@ -54,8 +56,9 @@ export interface ReplicateOptions {
 	) => void | Promise<void>;
 	/** Abandon the session if `backfill` hasn't resolved within this many ms (omitted = unbounded).
 	 *  Fires {@link BackfillTimeoutError} straight to `onFatalError`, skipping the retry budget —
-	 *  retrying would rebuild the slot and let the next session's health check silently resume past
-	 *  an unread baseline. Must be positive when set; `replicate()` throws `RangeError` otherwise. */
+	 *  an automatic retry could resume past an unread baseline. A later call with the same durable
+	 *  slot can still resume without rerunning backfill. See {@link ReplicateOptions.onResume}.
+	 *  Must be positive when set; `replicate()` throws `RangeError` otherwise. */
 	backfillTimeoutMs?: number;
 	/** Forwarded to {@link batchTransactions} as `maxEvents` — omitted or non-positive means
 	 *  unbounded, matching that helper's own default. */
@@ -92,14 +95,14 @@ export interface ReplicateOptions {
 	 *  can leave the durable slot deleted; the next start then finds it absent and creates and
 	 *  backfills from scratch. On a temporary slot this option is inert, same as `onSlotBusy`. */
 	onSlotInvalidated?: 'error' | 'recreate';
-	/** Fires instead of `backfill` when a durable slot already existed and passed its health check
-	 *  — nothing to backfill. Returning `'recreate'` drops the slot and recreates it with an
-	 *  exported snapshot, firing `backfill` instead of resuming — for when the consumer's own
-	 *  durability check finds that resuming from `confirmedFlush` would skip commits it never
-	 *  recorded. Returning nothing resumes as normal. A throw still routes through `retryDelayMs`
-	 *  like a backfill throw. `isReconnect` is false only on the handle's first connect ever, from
-	 *  the same source `backfill`'s own `isReconnect` reads — the two always agree on which connect
-	 *  this is. */
+	/** Fires instead of `backfill` when an existing durable slot passes its health check.
+	 *  A slot can pass this check after `backfill` was interrupted. Consumers that need a baseline
+	 *  should persist a completion marker with their snapshot data and check it here. Returning
+	 *  `'recreate'` drops the slot and starts `backfill` from a new exported snapshot when
+	 *  `retryDelayMs` permits the attempt. Rebuilding discards the old stream position and can lose
+	 *  intermediate events. Returning nothing resumes normally at `confirmedFlush`.
+	 *  A throw goes through `retryDelayMs` like a backfill throw. `isReconnect` is false only
+	 *  on the handle's first connect. It uses the same session counter as `backfill`. */
 	onResume?: (
 		info: { confirmedFlush: string; restartLsn: string; isReconnect: boolean },
 	) => void | 'recreate' | Promise<void | 'recreate'>;
